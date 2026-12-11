@@ -221,7 +221,10 @@ public final class Uploader {
         if let rank = item.rank {
             record["rank"] = rank
         }
-        Self.applyVersionBounds(minVersion: item.minVersion, maxVersion: item.maxVersion, to: record)
+        Self.applyVersionBounds(
+            minVersion: item.minVersion, maxVersion: item.maxVersion,
+            removeMinVersion: item.removeMinVersion, removeMaxVersion: item.removeMaxVersion,
+            to: record)
 
         if item.removeDependencies {
             record["dependencies"] = nil
@@ -232,11 +235,18 @@ public final class Uploader {
         try await submitRecord(record, savePolicy: .changedKeys, to: database)
     }
 
-    static func applyVersionBounds(minVersion: Int64?, maxVersion: Int64?, to record: CKRecord) {
-        if let minVersion {
+    static func applyVersionBounds(
+        minVersion: Int64?, maxVersion: Int64?, removeMinVersion: Bool = false,
+        removeMaxVersion: Bool = false, to record: CKRecord
+    ) {
+        if removeMinVersion {
+            record["minVersion"] = nil
+        } else if let minVersion {
             record["minVersion"] = minVersion
         }
-        if let maxVersion {
+        if removeMaxVersion {
+            record["maxVersion"] = nil
+        } else if let maxVersion {
             record["maxVersion"] = maxVersion
         }
     }

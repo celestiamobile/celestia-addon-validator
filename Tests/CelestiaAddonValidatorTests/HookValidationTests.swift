@@ -7,6 +7,87 @@ import ZIPFoundation
 @testable import CelestiaWorkshopSyncApp
 
 final class HookValidationTests: XCTestCase {
+    func testVersionRemovalRejectsCreationAndConflictingReplacementValues() async throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        try await withHTTPClient { httpClient in
+            let validator = Validator(httpClient: httpClient)
+            for bound in ["min", "max"] {
+                for updating in [false, true] {
+                    let record = CKRecord(recordType: "Pending")
+                    record["remove_\(bound)_version"] = true
+                    if updating {
+                        record["id_requirement"] = UUID().uuidString
+                        record["\(bound)_version"] = Int64(261200)
+                    }
+                    func checkError(_ error: Error) {
+                        switch error {
+                        case let ValidatorError.versionRemovalOnCreate(fieldName) where !updating,
+                             let ValidatorError.versionRemovalConflict(fieldName) where updating:
+                            XCTAssertEqual(fieldName, "\(bound)_version")
+                        default:
+                            XCTFail("Unexpected error: \(error)")
+                        }
+                    }
+                    do {
+                        _ = try await validator.validate(record: record)
+                        XCTFail("Accepted invalid version removal")
+                    } catch {
+                        checkError(error)
+                    }
+                    let source = directory.appendingPathComponent("\(bound)-\(updating)")
+                    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+                    try Data("remove".utf8).write(to: source.appendingPathComponent("remove_\(bound)_version.txt"))
+                    if updating {
+                        try Data(UUID().uuidString.utf8).write(to: source.appendingPathComponent("id_requirement.txt"))
+                        try Data("261200".utf8).write(to: source.appendingPathComponent("\(bound)_version.txt"))
+                    } else {
+                        try Data("Title".utf8).write(to: source.appendingPathComponent("title.txt"))
+                    }
+                    let archive = directory.appendingPathComponent("\(bound)-\(updating).zip")
+                    try FileManager.default.zipItem(at: source, to: archive, shouldKeepParent: false)
+                    do {
+                        _ = try await validator.validate(zipFilePath: archive.path)
+                        XCTFail("Accepted invalid version removal")
+                    } catch {
+                        checkError(error)
+                    }
+                }
+                let record = CKRecord(recordType: "Pending")
+                record["remove_\(bound)_version"] = "true"
+                do {
+                    _ = try await validator.validate(record: record)
+                    XCTFail("Accepted a non-boolean removal flag")
+                } catch ValidatorError.incorrectRecordFieldType {
+                }
+            }
+        }
+    }
+
+    func testVersionRemovalClearsOnlySelectedCloudKitFields() throws {
+        for (removeMin, removeMax) in [(true, false), (false, true), (true, true)] {
+            try Validator.validateVersionRemoval(
+                minVersion: nil, maxVersion: nil,
+                removeMinVersion: removeMin, removeMaxVersion: removeMax, updating: true)
+            let record = CKRecord(recordType: "ResourceItem")
+            record["minVersion"] = Int64(261200)
+            record["maxVersion"] = Int64(261200)
+            record["name"] = "Unchanged"
+            Uploader.applyVersionBounds(
+                minVersion: nil, maxVersion: nil,
+                removeMinVersion: removeMin, removeMaxVersion: removeMax, to: record)
+            XCTAssertEqual(record["minVersion"] as? Int64, removeMin ? nil : 261200)
+            XCTAssertEqual(record["maxVersion"] as? Int64, removeMax ? nil : 261200)
+            XCTAssertEqual(record["name"] as? String, "Unchanged")
+        }
+        let record = CKRecord(recordType: "ResourceItem")
+        Uploader.applyVersionBounds(
+            minVersion: nil, maxVersion: 261200, removeMinVersion: true, to: record)
+        XCTAssertNil(record["minVersion"])
+        XCTAssertTrue(record.changedKeys().contains("minVersion"))
+        XCTAssertEqual(record["maxVersion"] as? Int64, 261200)
+    }
+
     func testVersionBoundsRejectReversedRangesInBothSubmissionFormats() async throws {
         let directory = try makeDirectory()
         defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }

@@ -32,6 +32,8 @@ public enum ValidatorError: Error {
     case invalidURL(text: String, fieldName: String)
     case invalidInt(text: String, fieldName: String)
     case invalidVersionRange(minVersion: Int64, maxVersion: Int64)
+    case versionRemovalOnCreate(fieldName: String)
+    case versionRemovalConflict(fieldName: String)
     case coverImageTooLarge(byteCount: Int, maxByteCount: Int)
     case invalidDownloadURL(url: String)
     case directResourceURL(text: String, fieldName: String, replacement: String)
@@ -90,6 +92,10 @@ extension ValidatorError: LocalizedError {
             return "Invalid integer value in \(fieldName): \(text)"
         case let .invalidVersionRange(minVersion, maxVersion):
             return "max_version (\(maxVersion)) must be greater than or equal to min_version (\(minVersion))"
+        case let .versionRemovalOnCreate(fieldName):
+            return "\(fieldName) can only be removed when updating an existing add-on"
+        case let .versionRemovalConflict(fieldName):
+            return "\(fieldName) cannot be set and removed in the same submission"
         case let .coverImageTooLarge(byteCount, maxByteCount):
             return "Cover image is \(byteCount) bytes, exceeding the Steam Workshop preview image limit of \(maxByteCount) bytes"
         case let .invalidDownloadURL(url):
@@ -274,6 +280,13 @@ public final class Validator {
             modifyingExistingAddon = false
         }
 
+        let removeMinVersion = try readString(directoryPath: path, filename: "remove_min_version.txt") == "remove"
+        let removeMaxVersion = try readString(directoryPath: path, filename: "remove_max_version.txt") == "remove"
+        try Self.validateVersionRemoval(
+            minVersion: minVersion, maxVersion: maxVersion,
+            removeMinVersion: removeMinVersion, removeMaxVersion: removeMaxVersion,
+            updating: modifyingExistingAddon)
+
         let richDescriptionDirectory = (path as NSString).appendingPathComponent("rich_description")
         var isDirectory: ObjCBool = false
         let richDescription: RichDescription?
@@ -416,7 +429,9 @@ public final class Validator {
                 removeDependencies: removeDependencies,
                 rank: rank,
                 minVersion: minVersion,
-                maxVersion: maxVersion
+                maxVersion: maxVersion,
+                removeMinVersion: removeMinVersion,
+                removeMaxVersion: removeMaxVersion
             )
         )
     }
@@ -750,6 +765,12 @@ public final class Validator {
         let minVersion = try readInt64(record: record, fieldName: "min_version")
         let maxVersion = try readInt64(record: record, fieldName: "max_version")
         try Self.validateVersionRange(minVersion: minVersion, maxVersion: maxVersion)
+        let removeMinVersion = try readBool(record: record, fieldName: "remove_min_version")
+        let removeMaxVersion = try readBool(record: record, fieldName: "remove_max_version")
+        try Self.validateVersionRemoval(
+            minVersion: minVersion, maxVersion: maxVersion,
+            removeMinVersion: removeMinVersion, removeMaxVersion: removeMaxVersion,
+            updating: modifyingExistingAddon)
 
         let dependencies = record["dependencies"] as? [String]
         if let dependencies {
@@ -852,13 +873,32 @@ public final class Validator {
                 removeDependencies: removeDependencies,
                 rank: rank,
                 minVersion: minVersion,
-                maxVersion: maxVersion
+                maxVersion: maxVersion,
+                removeMinVersion: removeMinVersion,
+                removeMaxVersion: removeMaxVersion
             )
         )
     }
 }
 
 extension Validator {
+    static func validateVersionRemoval(
+        minVersion: Int64?, maxVersion: Int64?, removeMinVersion: Bool, removeMaxVersion: Bool,
+        updating: Bool
+    ) throws {
+        for (field, value, remove) in [
+            ("min_version", minVersion, removeMinVersion),
+            ("max_version", maxVersion, removeMaxVersion),
+        ] where remove {
+            guard updating else {
+                throw ValidatorError.versionRemovalOnCreate(fieldName: field)
+            }
+            guard value == nil else {
+                throw ValidatorError.versionRemovalConflict(fieldName: field)
+            }
+        }
+    }
+
     static func validateVersionRange(minVersion: Int64?, maxVersion: Int64?) throws {
         if let minVersion, let maxVersion, maxVersion < minVersion {
             throw ValidatorError.invalidVersionRange(minVersion: minVersion, maxVersion: maxVersion)
@@ -953,6 +993,16 @@ extension Validator {
             throw ValidatorError.incorrectRecordFieldType
         }
         return integer
+    }
+
+    private func readBool(record: CKRecord, fieldName: String) throws -> Bool {
+        guard let value = record[fieldName] else {
+            return false
+        }
+        guard let flag = value as? Bool else {
+            throw ValidatorError.incorrectRecordFieldType
+        }
+        return flag
     }
 }
 

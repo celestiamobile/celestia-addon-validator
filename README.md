@@ -18,6 +18,8 @@ Symbolic links are rejected in submission ZIPs and `addon.zip` for all types bec
 
 Optional `min_version.txt` and `max_version.txt` files specify signed 64-bit integer version bounds. Pending CloudKit records use `min_version` and `max_version` INT64 fields; published ResourceItem records use `minVersion` and `maxVersion`. When both bounds are provided, `max_version` must be greater than or equal to `min_version`. These fields are supported on creation and updates. Omitting either field on an update preserves its existing value.
 
+To remove an existing version requirement, include `remove_min_version.txt` or `remove_max_version.txt` containing `remove`, or set the corresponding pending CloudKit boolean `remove_min_version` or `remove_max_version` to true. Removal is only allowed on updates and cannot be combined with a replacement value for the same bound. In the submission page's update mode, enable the relevant Change toggle and select None to remove that requirement; leaving the toggle off preserves it.
+
 Use `celaddon://item?item=<ID>` for add-on references and `celguide://guide?guide=<ID>` for guide references. Direct `celestia.mobi/resources/item` and `celestia.mobi/resources/guide` web links are rejected in submitted text, including descriptions, notes, image captions, and additional HTML. The website converts native links to web links when displaying them in a browser.
 
 ## Submitting Add-ons

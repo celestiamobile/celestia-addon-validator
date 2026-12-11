@@ -22,6 +22,12 @@ public extension ItemOperation {
             if let maxVersion = item.maxVersion {
                 texts.append("Max Version: \(maxVersion)")
             }
+            if item.removeMinVersion {
+                texts.append("Removes minimum version requirement")
+            }
+            if item.removeMaxVersion {
+                texts.append("Removes maximum version requirement")
+            }
             if let title = item.title {
                 texts.append("Title: \(title)")
             }

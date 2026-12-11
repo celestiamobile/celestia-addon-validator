@@ -21,4 +21,6 @@ public struct UpdateItem {
     let rank: Int?
     let minVersion: Int64?
     let maxVersion: Int64?
+    let removeMinVersion: Bool
+    let removeMaxVersion: Bool
 }
