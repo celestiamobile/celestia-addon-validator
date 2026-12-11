@@ -130,6 +130,7 @@ public final class Uploader {
         record["item"] = CKAsset(fileURL: localAddonURL)
         record["dependencies"] = item.dependencies?.isEmpty == false ? item.dependencies : nil
         record["rank"] = item.rank
+        Self.applyVersionBounds(minVersion: item.minVersion, maxVersion: item.maxVersion, to: record)
         if let richDescriptionID {
             record["localizedHTMLReferences"] = "{ \"en\": \"\(richDescriptionID.recordName)\" }"
         } else {
@@ -220,6 +221,7 @@ public final class Uploader {
         if let rank = item.rank {
             record["rank"] = rank
         }
+        Self.applyVersionBounds(minVersion: item.minVersion, maxVersion: item.maxVersion, to: record)
 
         if item.removeDependencies {
             record["dependencies"] = nil
@@ -228,6 +230,15 @@ public final class Uploader {
         }
 
         try await submitRecord(record, savePolicy: .changedKeys, to: database)
+    }
+
+    static func applyVersionBounds(minVersion: Int64?, maxVersion: Int64?, to record: CKRecord) {
+        if let minVersion {
+            record["minVersion"] = minVersion
+        }
+        if let maxVersion {
+            record["maxVersion"] = maxVersion
+        }
     }
 
     private func uploadRichDescription(_ richDescription: RichDescription, to database: CKDatabase) async throws -> CKRecord.ID {

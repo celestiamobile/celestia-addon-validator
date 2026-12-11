@@ -19,4 +19,6 @@ public struct UpdateItem {
     let dependencies: [CKRecord.Reference]?
     let removeDependencies: Bool
     let rank: Int?
+    let minVersion: Int64?
+    let maxVersion: Int64?
 }

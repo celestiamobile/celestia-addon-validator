@@ -16,6 +16,8 @@ Supported types are `addon`, `script`, and `hook`. Hooks require a nonempty `mai
 
 Symbolic links are rejected in submission ZIPs and `addon.zip` for all types because they are not supported on Windows.
 
+Optional `min_version.txt` and `max_version.txt` files specify signed 64-bit integer version bounds. Pending CloudKit records use `min_version` and `max_version` INT64 fields; published ResourceItem records use `minVersion` and `maxVersion`. When both bounds are provided, `max_version` must be greater than or equal to `min_version`. These fields are supported on creation and updates. Omitting either field on an update preserves its existing value.
+
 Use `celaddon://item?item=<ID>` for add-on references and `celguide://guide?guide=<ID>` for guide references. Direct `celestia.mobi/resources/item` and `celestia.mobi/resources/guide` web links are rejected in submitted text, including descriptions, notes, image captions, and additional HTML. The website converts native links to web links when displaying them in a browser.
 
 ## Submitting Add-ons

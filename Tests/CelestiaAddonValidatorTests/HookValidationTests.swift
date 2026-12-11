@@ -7,6 +7,144 @@ import ZIPFoundation
 @testable import CelestiaWorkshopSyncApp
 
 final class HookValidationTests: XCTestCase {
+    func testVersionBoundsRejectReversedRangesInBothSubmissionFormats() async throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        try await withHTTPClient { httpClient in
+            let validator = Validator(httpClient: httpClient)
+            for updating in [false, true] {
+                let record = CKRecord(recordType: "Pending")
+                record["min_version"] = Int64.max
+                record["max_version"] = Int64.min
+                if updating {
+                    record["id_requirement"] = UUID().uuidString
+                }
+                do {
+                    _ = try await validator.validate(record: record)
+                    XCTFail("Accepted reversed CloudKit version bounds")
+                } catch let ValidatorError.invalidVersionRange(minVersion, maxVersion) {
+                    XCTAssertEqual(minVersion, Int64.max)
+                    XCTAssertEqual(maxVersion, Int64.min)
+                }
+
+                let source = directory.appendingPathComponent("submission-\(updating)")
+                try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+                try Data(String(Int64.max).utf8).write(to: source.appendingPathComponent("min_version.txt"))
+                try Data(String(Int64.min).utf8).write(to: source.appendingPathComponent("max_version.txt"))
+                if updating {
+                    try Data(UUID().uuidString.utf8).write(to: source.appendingPathComponent("id_requirement.txt"))
+                }
+                let archive = directory.appendingPathComponent("submission-\(updating).zip")
+                try FileManager.default.zipItem(at: source, to: archive, shouldKeepParent: false)
+                do {
+                    _ = try await validator.validate(zipFilePath: archive.path)
+                    XCTFail("Accepted reversed ZIP version bounds")
+                } catch let ValidatorError.invalidVersionRange(minVersion, maxVersion) {
+                    XCTAssertEqual(minVersion, Int64.max)
+                    XCTAssertEqual(maxVersion, Int64.min)
+                }
+            }
+        }
+    }
+
+    func testCloudKitVersionBoundsPreserveInt64ValuesAndRejectOtherTypes() async throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        let addon = try makeAddon(in: directory)
+        let cover = directory.appendingPathComponent("cover.jpg")
+        try Data().write(to: cover)
+
+        try await withHTTPClient { httpClient in
+            let validator = Validator(httpClient: httpClient)
+            for value: any CKRecordValue in [Int64.min, Int64.max, NSNumber(value: Int64.max)] {
+                let record = makeRecord(addon: addon, cover: cover, type: "addon", mainScriptName: nil)
+                record["min_version"] = value
+                record["max_version"] = value
+                let operation = try await validator.validate(record: record)
+                guard case let .create(item) = operation else {
+                    return XCTFail("Expected a create operation")
+                }
+                let expected = try XCTUnwrap(value as? NSNumber).int64Value
+                XCTAssertEqual(item.minVersion, expected)
+                XCTAssertEqual(item.maxVersion, expected)
+                XCTAssertTrue(operation.summary.contains("Min Version: \(expected)"))
+                XCTAssertTrue(operation.summary.contains("Max Version: \(expected)"))
+            }
+            let invalidValues: [any CKRecordValue] = [
+                "123", true, 1.5, NSNumber(value: true), NSNumber(value: 2.5), UInt64.max,
+            ]
+            for field in ["min_version", "max_version"] {
+                for value in invalidValues {
+                    let record = makeRecord(addon: addon, cover: cover, type: "addon", mainScriptName: nil)
+                    record[field] = value
+                    do {
+                        _ = try await validator.validate(record: record)
+                        XCTFail("Accepted invalid \(field): \(value)")
+                    } catch ValidatorError.incorrectRecordFieldType {
+                    }
+                }
+            }
+        }
+    }
+
+    func testZIPVersionBoundsRequireSigned64BitIntegers() async throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        let addon = try makeAddon(in: directory)
+        try await withHTTPClient { httpClient in
+            let validator = Validator(httpClient: httpClient)
+            for field in ["min_version.txt", "max_version.txt"] {
+                for (index, text) in [
+                    String(Int64.min), String(Int64.max), "9223372036854775808",
+                    "-9223372036854775809", "1.5", "", "invalid",
+                ].enumerated() {
+                    let source = directory.appendingPathComponent("\(field)-\(index)")
+                    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+                    for (name, value) in [
+                        "title.txt": "Addon", "description.txt": "Description", "category.txt": "category",
+                        "authors.txt": "Author", "type.txt": "addon", field: text,
+                    ] {
+                        try Data(value.utf8).write(to: source.appendingPathComponent(name))
+                    }
+                    try Data().write(to: source.appendingPathComponent("cover_image.jpg"))
+                    try FileManager.default.copyItem(at: addon, to: source.appendingPathComponent("addon.zip"))
+                    let archive = directory.appendingPathComponent("\(field)-\(index).zip")
+                    try FileManager.default.zipItem(at: source, to: archive, shouldKeepParent: false)
+                    do {
+                        let operation = try await validator.validate(zipFilePath: archive.path)
+                        guard let expected = Int64(text), case let .create(item) = operation else {
+                            return XCTFail("Accepted invalid \(field): \(text)")
+                        }
+                        XCTAssertEqual(item.minVersion, field == "min_version.txt" ? expected : nil)
+                        XCTAssertEqual(item.maxVersion, field == "max_version.txt" ? expected : nil)
+                    } catch let ValidatorError.invalidInt(rejected, fieldName) {
+                        XCTAssertNil(Int64(text))
+                        XCTAssertEqual(rejected, text)
+                        XCTAssertEqual(fieldName, field)
+                    }
+                }
+            }
+        }
+    }
+
+    func testUploadingVersionBoundsUsesInt64AndPreservesOmittedValues() {
+        let record = CKRecord(recordType: "ResourceItem")
+        Uploader.applyVersionBounds(minVersion: nil, maxVersion: nil, to: record)
+        XCTAssertNil(record["minVersion"])
+        XCTAssertNil(record["maxVersion"])
+        Uploader.applyVersionBounds(minVersion: Int64.min, maxVersion: Int64.max, to: record)
+        XCTAssertEqual(record["minVersion"] as? Int64, Int64.min)
+        XCTAssertEqual(record["maxVersion"] as? Int64, Int64.max)
+        XCTAssertEqual(record["minVersion"]?.recordFieldDictionary["type"] as? String, "INT64")
+        XCTAssertEqual(record["maxVersion"]?.recordFieldDictionary["type"] as? String, "INT64")
+        Uploader.applyVersionBounds(minVersion: 123, maxVersion: nil, to: record)
+        XCTAssertEqual(record["minVersion"] as? Int64, 123)
+        XCTAssertEqual(record["maxVersion"] as? Int64, Int64.max)
+        Uploader.applyVersionBounds(minVersion: nil, maxVersion: 456, to: record)
+        XCTAssertEqual(record["minVersion"] as? Int64, 123)
+        XCTAssertEqual(record["maxVersion"] as? Int64, 456)
+    }
+
     private static let invalidMainScriptNames: [String?] = [
         nil, "", " \n ", "missing.lua", "scripts", "Scripts/main.lua", "scripts/Main.lua",
         "scripts/main.lua/.", "scripts/main.lua/../main.lua", "scripts/main.lua/",
@@ -98,6 +236,8 @@ final class HookValidationTests: XCTestCase {
                 }
                 XCTAssertEqual(item.type, type)
                 XCTAssertNil(item.mainScriptName)
+                XCTAssertNil(item.minVersion)
+                XCTAssertNil(item.maxVersion)
             }
         }
     }

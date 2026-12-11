@@ -18,4 +18,6 @@ public struct CreateItem {
     let relatedObjectPaths: [String]?
     let dependencies: [CKRecord.Reference]?
     let rank: Int?
+    let minVersion: Int64?
+    let maxVersion: Int64?
 }

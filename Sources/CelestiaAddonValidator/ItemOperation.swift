@@ -16,6 +16,12 @@ public extension ItemOperation {
             if let rank = item.rank {
                 texts.append("Rank: \(rank)")
             }
+            if let minVersion = item.minVersion {
+                texts.append("Min Version: \(minVersion)")
+            }
+            if let maxVersion = item.maxVersion {
+                texts.append("Max Version: \(maxVersion)")
+            }
             if let title = item.title {
                 texts.append("Title: \(title)")
             }
@@ -67,6 +73,12 @@ public extension ItemOperation {
             }
             if let rank = item.rank {
                 texts.append("Rank: \(rank)")
+            }
+            if let minVersion = item.minVersion {
+                texts.append("Min Version: \(minVersion)")
+            }
+            if let maxVersion = item.maxVersion {
+                texts.append("Max Version: \(maxVersion)")
             }
             texts.append("Title: \(item.title)")
             texts.append("Descrpition: \(item.description)")

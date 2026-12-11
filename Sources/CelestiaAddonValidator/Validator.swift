@@ -1,4 +1,5 @@
 import AsyncRequest
+import CoreFoundation
 import Foundation
 import ImageIO
 import OpenCloudKit
@@ -30,6 +31,7 @@ public enum ValidatorError: Error {
     case invalidDate(text: String, fieldName: String)
     case invalidURL(text: String, fieldName: String)
     case invalidInt(text: String, fieldName: String)
+    case invalidVersionRange(minVersion: Int64, maxVersion: Int64)
     case coverImageTooLarge(byteCount: Int, maxByteCount: Int)
     case invalidDownloadURL(url: String)
     case directResourceURL(text: String, fieldName: String, replacement: String)
@@ -86,6 +88,8 @@ extension ValidatorError: LocalizedError {
             return "Invalid HTTP or HTTPS URL in \(fieldName): \(text)"
         case let .invalidInt(text, fieldName):
             return "Invalid integer value in \(fieldName): \(text)"
+        case let .invalidVersionRange(minVersion, maxVersion):
+            return "max_version (\(maxVersion)) must be greater than or equal to min_version (\(minVersion))"
         case let .coverImageTooLarge(byteCount, maxByteCount):
             return "Cover image is \(byteCount) bytes, exceeding the Steam Workshop preview image limit of \(maxByteCount) bytes"
         case let .invalidDownloadURL(url):
@@ -240,6 +244,9 @@ public final class Validator {
         let originalPublishTime = try readDate(directoryPath: path, filename: "original_publish_time.txt")
         let originalURL = try parseOriginalURL(readString(directoryPath: path, filename: "original_url.txt"), fieldName: "original_url.txt")
         let rank = try readInt(directoryPath: path, filename: "rank.txt")
+        let minVersion = try readInt64(directoryPath: path, filename: "min_version.txt")
+        let maxVersion = try readInt64(directoryPath: path, filename: "max_version.txt")
+        try Self.validateVersionRange(minVersion: minVersion, maxVersion: maxVersion)
         let potentialAddonPath = (path as NSString).appendingPathComponent("addon.zip")
         let fm = FileManager.default
         let addonURL = fm.fileExists(atPath: potentialAddonPath) ? URL(fileURLWithPath: potentialAddonPath) : nil
@@ -355,7 +362,9 @@ public final class Validator {
                     mainScriptName: mainScriptName,
                     relatedObjectPaths: filteredObjectPaths,
                     dependencies: dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
-                    rank: rank
+                    rank: rank,
+                    minVersion: minVersion,
+                    maxVersion: maxVersion
                 )
             )
         }
@@ -405,7 +414,9 @@ public final class Validator {
                 relatedObjectPaths: filteredObjectPaths,
                 dependencies: dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
                 removeDependencies: removeDependencies,
-                rank: rank
+                rank: rank,
+                minVersion: minVersion,
+                maxVersion: maxVersion
             )
         )
     }
@@ -736,6 +747,9 @@ public final class Validator {
             try await validateCoverImageSize(coverImageURL)
         }
         let rank = record["rank"] as? Int
+        let minVersion = try readInt64(record: record, fieldName: "min_version")
+        let maxVersion = try readInt64(record: record, fieldName: "max_version")
+        try Self.validateVersionRange(minVersion: minVersion, maxVersion: maxVersion)
 
         let dependencies = record["dependencies"] as? [String]
         if let dependencies {
@@ -789,7 +803,9 @@ public final class Validator {
                     mainScriptName: mainScriptName,
                     relatedObjectPaths: filteredObjectPaths,
                     dependencies:  dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
-                    rank: rank
+                    rank: rank,
+                    minVersion: minVersion,
+                    maxVersion: maxVersion
                 )
             )
         }
@@ -834,13 +850,21 @@ public final class Validator {
                 relatedObjectPaths: filteredObjectPaths,
                 dependencies: dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
                 removeDependencies: removeDependencies,
-                rank: rank
+                rank: rank,
+                minVersion: minVersion,
+                maxVersion: maxVersion
             )
         )
     }
 }
 
 extension Validator {
+    static func validateVersionRange(minVersion: Int64?, maxVersion: Int64?) throws {
+        if let minVersion, let maxVersion, maxVersion < minVersion {
+            throw ValidatorError.invalidVersionRange(minVersion: minVersion, maxVersion: maxVersion)
+        }
+    }
+
     private func readString(directoryPath: String, filename: String) throws -> String? {
         let file = (directoryPath as NSString).appendingPathComponent(filename)
         if !FileManager.default.fileExists(atPath: file) {
@@ -906,6 +930,29 @@ extension Validator {
             throw ValidatorError.invalidInt(text: string, fieldName: filename)
         }
         return int
+    }
+
+    private func readInt64(directoryPath: String, filename: String) throws -> Int64? {
+        guard let string = try readString(directoryPath: directoryPath, filename: filename) else {
+            return nil
+        }
+        guard let value = Int64(string) else {
+            throw ValidatorError.invalidInt(text: string, fieldName: filename)
+        }
+        return value
+    }
+
+    private func readInt64(record: CKRecord, fieldName: String) throws -> Int64? {
+        guard let value = record[fieldName] else {
+            return nil
+        }
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              ["c", "C", "s", "S", "i", "I", "l", "L", "q", "Q"].contains(String(cString: number.objCType)),
+              let integer = Int64(number.stringValue) else {
+            throw ValidatorError.incorrectRecordFieldType
+        }
+        return integer
     }
 }
 
