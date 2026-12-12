@@ -124,6 +124,7 @@ public final class Uploader {
         record["objectName"] = item.demoObjectName
         record["type"] = item.type
         record["mainScriptName"] = item.mainScriptName
+        Self.applyPreservedPaths(item.preservedPaths, to: record)
         record["relatedObjectPaths"] = item.relatedObjectPaths
         record["image"] = CKAsset(fileURL: localCoverImageURL)
         record["thumbnail"] = CKAsset(fileURL: localThumbnailURL)
@@ -215,6 +216,7 @@ public final class Uploader {
         if let mainScriptName = item.mainScriptName {
             record["mainScriptName"] = mainScriptName
         }
+        Self.applyPreservedPaths(item.preservedPaths, remove: item.removePreservedPaths, to: record)
         if let relatedObjectPaths = item.relatedObjectPaths {
             record["relatedObjectPaths"] = relatedObjectPaths
         }
@@ -233,6 +235,14 @@ public final class Uploader {
         }
 
         try await submitRecord(record, savePolicy: .changedKeys, to: database)
+    }
+
+    static func applyPreservedPaths(_ paths: [String]?, remove: Bool = false, to record: CKRecord) {
+        if remove {
+            record["preservedPaths"] = nil
+        } else if let paths {
+            record["preservedPaths"] = paths
+        }
     }
 
     static func applyVersionBounds(

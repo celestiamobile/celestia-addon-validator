@@ -52,6 +52,11 @@ public extension ItemOperation {
             if let mainScriptName = item.mainScriptName {
                 texts.append("Main Script Name: \(mainScriptName)")
             }
+            if item.removePreservedPaths {
+                texts.append("Removes preserved paths")
+            } else if let preservedPaths = item.preservedPaths {
+                texts.append("Preserved Paths: \(preservedPaths)")
+            }
             if let relatedObjectPaths = item.relatedObjectPaths {
                 texts.append("Related Object Paths: \(relatedObjectPaths)")
             }
@@ -101,6 +106,9 @@ public extension ItemOperation {
             }
             if let mainScriptName = item.mainScriptName {
                 texts.append("Main Script Name: \(mainScriptName)")
+            }
+            if let preservedPaths = item.preservedPaths {
+                texts.append("Preserved Paths: \(preservedPaths)")
             }
             if let relatedObjectPaths = item.relatedObjectPaths {
                 texts.append("Related Object Paths: \(relatedObjectPaths)")

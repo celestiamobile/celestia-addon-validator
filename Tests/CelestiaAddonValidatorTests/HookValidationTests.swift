@@ -7,6 +7,184 @@ import ZIPFoundation
 @testable import CelestiaWorkshopSyncApp
 
 final class HookValidationTests: XCTestCase {
+    func testPreservedPathsMustBeUnpackagedNormalizedRelativePaths() throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        _ = try makeAddon(in: directory)
+        let root = directory.appendingPathComponent("content")
+        for path in ["settings.json", "generated", "generated/cache", "scripts/settings.json"] {
+            XCTAssertNoThrow(try Validator.validatePreservedPaths([path], directory: root))
+        }
+        for path in [
+            "", " \n ", ".", "..", "/outside", "../outside", "./settings.json",
+            "generated/../settings.json", "generated//cache", "generated/", "generated/.",
+            "C:/outside", "C:\\outside", "generated\\cache", "settings\u{0}.json",
+            "settings\n.json", "scripts", "SCRIPTS", "scripts/main.lua", "Scripts/Main.lua",
+            "scripts/main.lua/settings.json",
+            "scripts./main.lua", "scripts /main.lua", "scripts/main.lua.", "scripts/main.lua ",
+            "generated./settings.json", "generated /settings.json", "generated...", "generated ",
+        ] {
+            XCTAssertThrowsError(try Validator.validatePreservedPaths([path], directory: root)) { error in
+                guard case let ValidatorError.invalidPreservedPath(rejected) = error else {
+                    return XCTFail("Unexpected error for \(path): \(error)")
+                }
+                XCTAssertEqual(rejected, path)
+            }
+        }
+        XCTAssertNoThrow(try Validator.validatePreservedPaths(nil, directory: root))
+        XCTAssertThrowsError(try Validator.validatePreservedPaths([], directory: root))
+    }
+
+    func testPreservedPathsInCloudKitAndZIPSubmissions() async throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        let addon = try makeAddon(in: directory)
+        let cover = directory.appendingPathComponent("cover.jpg")
+        try Data().write(to: cover)
+        try await withHTTPClient { httpClient in
+            let validator = Validator(httpClient: httpClient)
+            for type in ["script", "hook", "addon"] {
+                for (index, paths) in [
+                    ["settings.json", "generated/cache", "scripts/settings.json"],
+                    ["scripts/main.lua"], ["scripts"], ["../outside"], [],
+                ].enumerated() {
+                    let record = makeRecord(
+                        addon: addon, cover: cover, type: type, mainScriptName: "scripts/main.lua")
+                    record["preserved_paths"] = paths
+                    let source = directory.appendingPathComponent("\(type)-\(index)")
+                    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+                    for (field, value) in [
+                        "title.txt": "Script", "description.txt": "Description", "category.txt": "category",
+                        "authors.txt": "Author", "type.txt": type, "main_script_name.txt": "scripts/main.lua",
+                        "preserved_paths.txt": paths.joined(separator: "\r\n"),
+                    ] {
+                        try Data(value.utf8).write(to: source.appendingPathComponent(field))
+                    }
+                    try Data().write(to: source.appendingPathComponent("cover_image.jpg"))
+                    try FileManager.default.copyItem(at: addon, to: source.appendingPathComponent("addon.zip"))
+                    let archive = directory.appendingPathComponent("\(type)-\(index).zip")
+                    try FileManager.default.zipItem(at: source, to: archive, shouldKeepParent: false)
+                    for useZIP in [false, true] {
+                        do {
+                            let operation: ItemOperation
+                            if useZIP {
+                                operation = try await validator.validate(zipFilePath: archive.path)
+                            } else {
+                                operation = try await validator.validate(record: record)
+                            }
+                            guard type != "addon", index == 0, case let .create(item) = operation else {
+                                return XCTFail("Accepted invalid preserved paths for \(type): \(paths)")
+                            }
+                            XCTAssertEqual(item.preservedPaths, paths)
+                            XCTAssertTrue(operation.summary.contains("Preserved Paths:"))
+                        } catch ValidatorError.preservedPathsUnsupportedType {
+                            XCTAssertEqual(type, "addon")
+                        } catch ValidatorError.invalidPreservedPath {
+                            XCTAssertNotEqual(type, "addon")
+                            XCTAssertTrue((1...3).contains(index))
+                        } catch let ValidatorError.invalidText(fieldName) {
+                            XCTAssertNotEqual(type, "addon")
+                            XCTAssertEqual(index, 4)
+                            XCTAssertEqual(fieldName, "preserved_paths")
+                        }
+                    }
+                }
+            }
+            let invalidFields: [(String, any CKRecordValue)] = [
+                ("preserved_paths", "settings.json"), ("preserved_paths", [1]),
+                ("remove_preserved_paths", "true"),
+            ]
+            for (field, value) in invalidFields {
+                let record = CKRecord(recordType: "Pending")
+                record[field] = value
+                do {
+                    _ = try await validator.validate(record: record)
+                    XCTFail("Accepted an invalid \(field) field type")
+                } catch ValidatorError.incorrectRecordFieldType {
+                }
+            }
+        }
+    }
+
+    func testPreservedPathsRemovalRejectsCreationAndConflictsInBothFormats() async throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        try await withHTTPClient { httpClient in
+            let validator = Validator(httpClient: httpClient)
+            for updating in [false, true] {
+                let record = CKRecord(recordType: "Pending")
+                record["remove_preserved_paths"] = true
+                let source = directory.appendingPathComponent("submission-\(updating)")
+                try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+                try Data("remove".utf8).write(to: source.appendingPathComponent("remove_preserved_paths.txt"))
+                if updating {
+                    let id = UUID().uuidString
+                    record["id_requirement"] = id
+                    record["preserved_paths"] = ["settings.json"]
+                    try Data(id.utf8).write(to: source.appendingPathComponent("id_requirement.txt"))
+                    try Data("settings.json".utf8).write(to: source.appendingPathComponent("preserved_paths.txt"))
+                }
+                let archive = directory.appendingPathComponent("submission-\(updating).zip")
+                try FileManager.default.zipItem(at: source, to: archive, shouldKeepParent: false)
+                for useZIP in [false, true] {
+                    do {
+                        if useZIP {
+                            _ = try await validator.validate(zipFilePath: archive.path)
+                        } else {
+                            _ = try await validator.validate(record: record)
+                        }
+                        XCTFail("Accepted invalid preserved paths removal")
+                    } catch ValidatorError.preservedPathsRemovalOnCreate {
+                        XCTAssertFalse(updating)
+                    } catch ValidatorError.preservedPathsRemovalConflict {
+                        XCTAssertTrue(updating)
+                    }
+                }
+            }
+        }
+        XCTAssertNoThrow(try Validator.validatePreservedPathsRemoval(
+            paths: nil, remove: true, updating: true))
+    }
+
+    func testUploadingPreservedPathsPreservesOmittedValuesAndSupportsExplicitRemoval() {
+        let record = CKRecord(recordType: "ResourceItem")
+        Uploader.applyPreservedPaths(["settings.json", "generated"], to: record)
+        XCTAssertEqual(record["preservedPaths"] as? [String], ["settings.json", "generated"])
+        XCTAssertEqual(record["preservedPaths"]?.recordFieldDictionary["type"] as? String, "STRING_LIST")
+        Uploader.applyPreservedPaths(nil, to: record)
+        XCTAssertEqual(record["preservedPaths"] as? [String], ["settings.json", "generated"])
+        Uploader.applyPreservedPaths(["scripts/state.json"], to: record)
+        XCTAssertEqual(record["preservedPaths"] as? [String], ["scripts/state.json"])
+        Uploader.applyPreservedPaths(nil, remove: true, to: record)
+        XCTAssertNil(record["preservedPaths"])
+        XCTAssertTrue(record.changedKeys().contains("preservedPaths"))
+    }
+
+    func testUpdatingContentsRevalidatesRetainedPreservedPaths() throws {
+        let directory = try makeDirectory()
+        defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
+        let record = CKRecord(recordType: "ResourceItem")
+        record["type"] = "script"
+        record["preservedPaths"] = ["settings.json"]
+        let retained = try Validator.resolvePreservedPaths(nil, remove: false, existingRecord: record)
+        XCTAssertEqual(retained, ["settings.json"])
+        XCTAssertNoThrow(try Validator.validatePreservedPaths(retained, directory: directory))
+        try Data().write(to: directory.appendingPathComponent("settings.json"))
+        XCTAssertThrowsError(try Validator.validatePreservedPaths(retained, directory: directory))
+        let replaced = try Validator.resolvePreservedPaths(
+            ["generated"], remove: false, existingRecord: record)
+        XCTAssertEqual(replaced, ["generated"])
+        XCTAssertNoThrow(try Validator.validatePreservedPaths(replaced, directory: directory))
+        XCTAssertNil(try Validator.resolvePreservedPaths(nil, remove: true, existingRecord: record))
+        record["preservedPaths"] = "wrong type"
+        XCTAssertThrowsError(try Validator.resolvePreservedPaths(nil, remove: false, existingRecord: record))
+        record["type"] = "addon"
+        record["preservedPaths"] = nil
+        XCTAssertNil(try Validator.resolvePreservedPaths(nil, remove: false, existingRecord: record))
+        XCTAssertThrowsError(try Validator.resolvePreservedPaths(
+            ["generated"], remove: false, existingRecord: record))
+    }
+
     func testVersionRemovalRejectsCreationAndConflictingReplacementValues() async throws {
         let directory = try makeDirectory()
         defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }

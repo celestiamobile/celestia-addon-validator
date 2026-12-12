@@ -22,6 +22,10 @@ public enum ValidatorError: Error {
     case badDemoObject(supportedPaths: [String])
     case badType(type: String)
     case invalidMainScriptName(name: String?)
+    case invalidPreservedPath(path: String)
+    case preservedPathsUnsupportedType
+    case preservedPathsRemovalOnCreate
+    case preservedPathsRemovalConflict
     case changeTypeOfExisting
     case badRecordType(type: String)
     case nonPowerOfTwoTexture(path: String, width: Int, height: Int)
@@ -72,6 +76,14 @@ extension ValidatorError: LocalizedError {
             return "Type should be addon, script, or hook, got \(type)"
         case let .invalidMainScriptName(name):
             return "Hook mainScriptName must be a nonempty, normalized relative path to a file with matching case inside the add-on, got \(name ?? "none")"
+        case let .invalidPreservedPath(path):
+            return "Preserved path must be a normalized relative path for a generated file or directory absent from addon.zip, with no packaged file as an ancestor: \(path)"
+        case .preservedPathsUnsupportedType:
+            return "Preserved paths are only supported for script and hook items"
+        case .preservedPathsRemovalOnCreate:
+            return "remove_preserved_paths can only be used when updating an existing item"
+        case .preservedPathsRemovalConflict:
+            return "preserved_paths cannot be set and removed in the same submission"
         case .changeTypeOfExisting:
             return "Cannot change type of an existing item"
         case let .badRecordType(type):
@@ -245,6 +257,7 @@ public final class Validator {
         let demoObjectName = try readString(directoryPath: path, filename: "demo_object_name.txt")
         let type = try readString(directoryPath: path, filename: "type.txt")
         let mainScriptName = try readString(directoryPath: path, filename: "main_script_name.txt")
+        let preservedPaths = try readStringList(directoryPath: path, filename: "preserved_paths.txt")
         let title = try readString(directoryPath: path, filename: "title.txt")
         let description = try readString(directoryPath: path, filename: "description.txt")
         let originalPublishTime = try readDate(directoryPath: path, filename: "original_publish_time.txt")
@@ -282,6 +295,9 @@ public final class Validator {
 
         let removeMinVersion = try readString(directoryPath: path, filename: "remove_min_version.txt") == "remove"
         let removeMaxVersion = try readString(directoryPath: path, filename: "remove_max_version.txt") == "remove"
+        let removePreservedPaths = try readString(directoryPath: path, filename: "remove_preserved_paths.txt") == "remove"
+        try Self.validatePreservedPathsRemoval(
+            paths: preservedPaths, remove: removePreservedPaths, updating: modifyingExistingAddon)
         try Self.validateVersionRemoval(
             minVersion: minVersion, maxVersion: maxVersion,
             removeMinVersion: removeMinVersion, removeMaxVersion: removeMaxVersion,
@@ -354,7 +370,8 @@ public final class Validator {
                 throw ValidatorError.badType(type: type ?? "none")
             }
             let (relatedObjectPaths, filteredObjectPaths) = try await validateAddonContents(
-                location: .local(url: addonURL, targetId: nil), type: type, mainScriptName: mainScriptName)
+                location: .local(url: addonURL, targetId: nil), type: type, mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths)
             if let demoObjectName, !relatedObjectPaths.contains(where: { demoObjectName == $0 || $0.hasPrefix("\(demoObjectName)/") }) {
                 throw ValidatorError.badDemoObject(supportedPaths: relatedObjectPaths)
             }
@@ -373,6 +390,7 @@ public final class Validator {
                     richDescription: richDescription,
                     type: type,
                     mainScriptName: mainScriptName,
+                    preservedPaths: preservedPaths,
                     relatedObjectPaths: filteredObjectPaths,
                     dependencies: dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
                     rank: rank,
@@ -401,10 +419,12 @@ public final class Validator {
         let filteredObjectPaths: [String]?
         if let addonURL {
             (relatedObjectPaths, filteredObjectPaths) = try await validateAddonContents(
-                location: .local(url: addonURL, targetId: idRequirement), mainScriptName: mainScriptName)
+                location: .local(url: addonURL, targetId: idRequirement), mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths, removePreservedPaths: removePreservedPaths)
         } else {
             (relatedObjectPaths, filteredObjectPaths) = try await validateAddonContents(
-                location: .remote(id: idRequirement), mainScriptName: mainScriptName)
+                location: .remote(id: idRequirement), mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths, removePreservedPaths: removePreservedPaths)
         }
         if let demoObjectName, !relatedObjectPaths.contains(where: { demoObjectName == $0 || $0.hasPrefix("\(demoObjectName)/") }) {
             throw ValidatorError.badDemoObject(supportedPaths: relatedObjectPaths)
@@ -423,6 +443,8 @@ public final class Validator {
                 addon: addonURL,
                 richDescription: richDescription,
                 mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths,
+                removePreservedPaths: removePreservedPaths,
                 removeRichDescription: removeRichDescription,
                 relatedObjectPaths: filteredObjectPaths,
                 dependencies: dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
@@ -506,11 +528,13 @@ public final class Validator {
     }
 
     private func validateAddonContents(
-        location: AddonLocation, type: String? = nil, mainScriptName: String? = nil
+        location: AddonLocation, type: String? = nil, mainScriptName: String? = nil,
+        preservedPaths: [String]? = nil, removePreservedPaths: Bool = false
     ) async throws -> (relatedObjectPaths: [String], filteredObjectPaths: [String]?) {
         let addonURL: URL
         var effectiveType = type
         var effectiveMainScriptName = mainScriptName
+        var effectivePreservedPaths = removePreservedPaths ? nil : preservedPaths
 
         var existingRelatedObjectPaths: [String]?
         switch location {
@@ -521,7 +545,7 @@ public final class Validator {
                 let recordResult: Result<CKRecord, Error>?
                 do {
                     recordResult = try await db.records(
-                        for: [recordId], desiredKeys: ["relatedObjectPaths", "type", "mainScriptName"])[recordId]
+                        for: [recordId], desiredKeys: ["relatedObjectPaths", "type", "mainScriptName", "preservedPaths"])[recordId]
                 } catch {
                     throw ValidatorError.cloudKit(error: error)
                 }
@@ -533,6 +557,8 @@ public final class Validator {
                     existingRelatedObjectPaths = record["relatedObjectPaths"] as? [String] ?? []
                     effectiveType = record["type"] as? String
                     effectiveMainScriptName = mainScriptName ?? record["mainScriptName"] as? String
+                    effectivePreservedPaths = try Self.resolvePreservedPaths(
+                        preservedPaths, remove: removePreservedPaths, existingRecord: record)
                 case let .failure(error):
                     throw ValidatorError.cloudKit(error: error)
                 }
@@ -552,7 +578,7 @@ public final class Validator {
             let recordResult: Result<CKRecord, Error>?
             do {
                 recordResult = try await db.records(
-                    for: [recordId], desiredKeys: ["item", "relatedObjectPaths", "type", "mainScriptName"])[recordId]
+                    for: [recordId], desiredKeys: ["item", "relatedObjectPaths", "type", "mainScriptName", "preservedPaths"])[recordId]
             } catch {
                 throw ValidatorError.cloudKit(error: error)
             }
@@ -563,7 +589,10 @@ public final class Validator {
             case let .success(record):
                 effectiveType = record["type"] as? String
                 effectiveMainScriptName = mainScriptName ?? record["mainScriptName"] as? String
-                if effectiveType != "hook", let relatedObjectPaths = record["relatedObjectPaths"] as? [String] {
+                effectivePreservedPaths = try Self.resolvePreservedPaths(
+                    preservedPaths, remove: removePreservedPaths, existingRecord: record)
+                if effectiveType != "hook", effectivePreservedPaths == nil,
+                   let relatedObjectPaths = record["relatedObjectPaths"] as? [String] {
                     return (relatedObjectPaths, nil)
                 }
                 existingRelatedObjectPaths = record["relatedObjectPaths"] as? [String]
@@ -578,6 +607,11 @@ public final class Validator {
             case let .failure(error):
                 throw ValidatorError.cloudKit(error: error)
             }
+        }
+
+        if (effectivePreservedPaths != nil || removePreservedPaths),
+           effectiveType != "script" && effectiveType != "hook" {
+            throw ValidatorError.preservedPathsUnsupportedType
         }
 
         let fm = FileManager.default
@@ -600,6 +634,8 @@ public final class Validator {
             try Self.validateHookScript(
                 mainScriptName: effectiveMainScriptName, directory: URL(fileURLWithPath: temporaryDirectoryPath))
         }
+        try Self.validatePreservedPaths(
+            effectivePreservedPaths, directory: URL(fileURLWithPath: temporaryDirectoryPath))
 
         let targetExtensions: Set<String> = ["dsc", "stc", "ssc"]
         let textureImageExtensions: Set<String> = ["jpg", "jpeg", "png"]
@@ -757,6 +793,10 @@ public final class Validator {
         let demoObjectName = record["demo_object_name"] as? String
         let type = record["type"] as? String
         let mainScriptName = record["main_script_name"] as? String
+        let preservedPaths = try Self.readStringList(record: record, fieldName: "preserved_paths")
+        let removePreservedPaths = try readBool(record: record, fieldName: "remove_preserved_paths")
+        try Self.validatePreservedPathsRemoval(
+            paths: preservedPaths, remove: removePreservedPaths, updating: modifyingExistingAddon)
         let coverImageURL = (record["cover_image"] as? CKAsset)?.fileURL
         if let coverImageURL {
             try await validateCoverImageSize(coverImageURL)
@@ -803,7 +843,8 @@ public final class Validator {
                 throw ValidatorError.badType(type: type ?? "none")
             }
             let (relatedObjectPaths, filteredObjectPaths) = try await validateAddonContents(
-                location: .local(url: addonURL, targetId: nil), type: type, mainScriptName: mainScriptName)
+                location: .local(url: addonURL, targetId: nil), type: type, mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths)
             if let demoObjectName, !relatedObjectPaths.contains(where: { demoObjectName == $0 || $0.hasPrefix("\(demoObjectName)/") }) {
                 throw ValidatorError.badDemoObject(supportedPaths: relatedObjectPaths)
             }
@@ -822,6 +863,7 @@ public final class Validator {
                     richDescription: richDescription,
                     type: type,
                     mainScriptName: mainScriptName,
+                    preservedPaths: preservedPaths,
                     relatedObjectPaths: filteredObjectPaths,
                     dependencies:  dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
                     rank: rank,
@@ -842,10 +884,12 @@ public final class Validator {
         let filteredObjectPaths: [String]?
         if let addonURL {
             (relatedObjectPaths, filteredObjectPaths) = try await validateAddonContents(
-                location: .local(url: addonURL, targetId: idRequirement), mainScriptName: mainScriptName)
+                location: .local(url: addonURL, targetId: idRequirement), mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths, removePreservedPaths: removePreservedPaths)
         } else {
             (relatedObjectPaths, filteredObjectPaths) = try await validateAddonContents(
-                location: .remote(id: idRequirement), mainScriptName: mainScriptName)
+                location: .remote(id: idRequirement), mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths, removePreservedPaths: removePreservedPaths)
         }
 
         if let demoObjectName, !relatedObjectPaths.contains(where: { demoObjectName == $0 || $0.hasPrefix("\(demoObjectName)/") }) {
@@ -867,6 +911,8 @@ public final class Validator {
                 addon: addonURL,
                 richDescription: richDescription,
                 mainScriptName: mainScriptName,
+                preservedPaths: preservedPaths,
+                removePreservedPaths: removePreservedPaths,
                 removeRichDescription: removeRichDescription,
                 relatedObjectPaths: filteredObjectPaths,
                 dependencies: dependencies?.map { CKRecord.Reference(recordID: CKRecord.ID(recordName: $0), action: .none) },
@@ -882,6 +928,74 @@ public final class Validator {
 }
 
 extension Validator {
+    static func resolvePreservedPaths(
+        _ paths: [String]?, remove: Bool, existingRecord: CKRecord
+    ) throws -> [String]? {
+        let effectivePaths: [String]?
+        if remove {
+            effectivePaths = nil
+        } else {
+            effectivePaths = try paths ?? readStringList(record: existingRecord, fieldName: "preservedPaths")
+        }
+        if effectivePaths != nil || remove {
+            guard let type = existingRecord["type"] as? String, ["script", "hook"].contains(type) else {
+                throw ValidatorError.preservedPathsUnsupportedType
+            }
+        }
+        return effectivePaths
+    }
+
+    static func validatePreservedPathsRemoval(paths: [String]?, remove: Bool, updating: Bool) throws {
+        guard remove else { return }
+        guard updating else {
+            throw ValidatorError.preservedPathsRemovalOnCreate
+        }
+        guard paths == nil else {
+            throw ValidatorError.preservedPathsRemovalConflict
+        }
+    }
+
+    static func validatePreservedPaths(_ paths: [String]?, directory: URL) throws {
+        guard let paths else { return }
+        guard !paths.isEmpty else {
+            throw ValidatorError.invalidText(fieldName: "preserved_paths")
+        }
+        let fm = FileManager.default
+        for path in paths {
+            let components = path.components(separatedBy: "/")
+            guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !(path as NSString).isAbsolutePath,
+                  !path.contains("\\"),
+                  !path.contains(":"),
+                  path.rangeOfCharacter(from: .controlCharacters) == nil,
+                  components.allSatisfy({
+                      !$0.isEmpty && !$0.hasSuffix(".") && !$0.hasSuffix(" ")
+                  }) else {
+                throw ValidatorError.invalidPreservedPath(path: path)
+            }
+            var parent = directory
+            for (index, component) in components.enumerated() {
+                // Match case-insensitively so packaged paths cannot collide on Windows or macOS.
+                let matches = try fm.contentsOfDirectory(atPath: parent.path).filter {
+                    $0.caseInsensitiveCompare(component) == .orderedSame
+                }
+                guard !matches.isEmpty else { break }
+                guard index < components.count - 1 else {
+                    throw ValidatorError.invalidPreservedPath(path: path)
+                }
+                // Ambiguous case variants cannot name a portable parent directory.
+                guard matches.count == 1, let match = matches.first else {
+                    throw ValidatorError.invalidPreservedPath(path: path)
+                }
+                parent.appendPathComponent(match)
+                let values = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else {
+                    throw ValidatorError.invalidPreservedPath(path: path)
+                }
+            }
+        }
+    }
+
     static func validateVersionRemoval(
         minVersion: Int64?, maxVersion: Int64?, removeMinVersion: Bool, removeMaxVersion: Bool,
         updating: Bool
@@ -930,6 +1044,16 @@ extension Validator {
             return nil
         }
         return string.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map({ String($0) }).filter { !$0.isEmpty }
+    }
+
+    private static func readStringList(record: CKRecord, fieldName: String) throws -> [String]? {
+        guard let value = record[fieldName] else {
+            return nil
+        }
+        guard let strings = value as? [String] else {
+            throw ValidatorError.incorrectRecordFieldType
+        }
+        return strings
     }
 
     private func readDate(directoryPath: String, filename: String) throws -> Date? {
