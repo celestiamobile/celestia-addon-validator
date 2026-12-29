@@ -1,7 +1,6 @@
 import AsyncRequest
 import CoreFoundation
 import Foundation
-import ImageIO
 import OpenCloudKit
 import ZIPFoundation
 import CelestiaCatalogParser
@@ -668,10 +667,7 @@ public final class Validator {
             if isUnderTextures && textureImageExtensions.contains(ext) {
                 let fullPath = (temporaryDirectoryPath as NSString).appendingPathComponent(relativePath)
                 let url = URL(fileURLWithPath: fullPath)
-                guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as NSDictionary?,
-                      let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                      let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+                guard let (width, height) = Image.dimensions(of: url) else {
                     throw ValidatorError.invalidTexture(path: relativePath)
                 }
                 if !width.isPowerOfTwo || !height.isPowerOfTwo {

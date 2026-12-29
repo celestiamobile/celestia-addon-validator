@@ -22,7 +22,7 @@ concurrency:
 jobs:
   sync:
     name: "Sync add-ons to Steam Workshop"
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
@@ -42,29 +42,36 @@ jobs:
         CLOUDKIT_KEY_BASE64: ${{ secrets.CLOUDKIT_KEY_BASE64 }}
       run: |
         CLOUDKIT_KEY_PATH=$RUNNER_TEMP/key.pem
-        echo -n "$CLOUDKIT_KEY_BASE64" | base64 --decode --output $CLOUDKIT_KEY_PATH
+        echo -n "$CLOUDKIT_KEY_BASE64" | base64 --decode --output "$CLOUDKIT_KEY_PATH"
 
-    - name: Install SteamCMD
+    - name: Install Linux dependencies and SteamCMD
       run: |
-        mkdir -p ~/steamcmd
-        cd ~/steamcmd
-        curl -sqL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_osx.tar.gz | tar zxvf -
+        sudo apt-get update
+        sudo apt-get install -y libgdk-pixbuf-2.0-dev pkg-config zlib1g-dev lib32gcc-s1 lib32stdc++6
+        mkdir -p ~/Steam
+        cd ~/Steam
+        # The legacy tarball bootstraps over HTTP. Get the current Linux launcher over HTTPS.
+        cdn=https://client-update.akamai.steamstatic.com
+        curl -fsSL "$cdn/steam_cmd_linux" -o manifest
+        read -r file sha < <(awk -F'"' '$2=="file" && $4~/^steamcmd_linux\.zip\./ {file=$4} file && $2=="sha2" {print file, $4; exit}' manifest)
+        curl -fsSL "$cdn/$file" -o steamcmd.zip
+        echo "$sha  steamcmd.zip" | sha256sum -c -
+        unzip -q steamcmd.zip
+        chmod +x steamcmd.sh linux32/steamcmd
 
     - name: Restore Steam Guard session
       env:
         STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
       run: |
-        # steamcmd on macOS looks in ~/Library/Application Support/Steam/config
-        # Write to both locations for safety.
-        mkdir -p ~/Library/Application\ Support/Steam/config
-        echo "$STEAM_CONFIG_VDF" | base64 -d > ~/Library/Application\ Support/Steam/config/config.vdf
-        chmod 600 ~/Library/Application\ Support/Steam/config/config.vdf
+        umask 077
+        mkdir -p ~/Steam/config
+        echo "$STEAM_CONFIG_VDF" | base64 -d > ~/Steam/config/config.vdf
 
     - name: Verify SteamCMD login
       env:
         STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
       run: |
-        ~/steamcmd/steamcmd.sh +login "$STEAM_USERNAME" +quit
+        ~/Steam/steamcmd.sh +login "$STEAM_USERNAME" +quit
 
     - name: Build
       run: swift build -c release
@@ -82,10 +89,10 @@ jobs:
         fi
 
         .build/release/CelestiaWorkshopSyncApp \
-          --key-file-path $RUNNER_TEMP/key.pem \
+          --key-file-path "$RUNNER_TEMP/key.pem" \
           --key-id "$CLOUDKIT_KEY_ID" \
           --state-dir ${{ github.workspace }}/state \
-          --steamcmd-path ~/steamcmd/steamcmd.sh \
+          --steamcmd-path ~/Steam/steamcmd.sh \
           --app-id 4753420 \
           --steam-username "$STEAM_USERNAME" \
           --limit "$LIMIT" \

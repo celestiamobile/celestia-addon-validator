@@ -1,0 +1,4 @@
+module CGdkPixbuf [system] {
+    header "shim.h"
+    export *
+}

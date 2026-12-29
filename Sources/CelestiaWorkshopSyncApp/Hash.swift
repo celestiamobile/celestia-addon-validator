@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 
 func sha256(_ string: String) -> String {

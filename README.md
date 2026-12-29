@@ -1,5 +1,7 @@
 # Upload Celestia Add-ons
 
+To build the validator locally, use Swift 6.2 or later and install GdkPixbuf with `brew install gdk-pixbuf pkgconf` on macOS or `sudo apt install libgdk-pixbuf-2.0-dev pkg-config zlib1g-dev` on Ubuntu. Then run `swift build`.
+
 ## Prepare Add-on
 
 Check [Make an Add-on](https://celestia.mobi/make-addon) before submitting your add-on.

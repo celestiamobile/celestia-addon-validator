@@ -552,12 +552,7 @@ final class HookValidationTests: XCTestCase {
         let directory = try makeDirectory()
         defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: directory)) }
         let original = try makeAddon(in: directory)
-        try FileManager.default.removeItem(at: original)
-        let source = directory.appendingPathComponent("content")
-        try FileManager.default.createSymbolicLink(
-            atPath: source.appendingPathComponent("hook.lua").path,
-            withDestinationPath: "scripts/Main.lua")
-        try FileManager.default.zipItem(at: source, to: original, shouldKeepParent: false)
+        try addSymbolicLink("hook.lua", to: "scripts/main.lua", in: original)
         let cover = directory.appendingPathComponent("cover.jpg")
         try Data().write(to: cover)
 
@@ -587,10 +582,9 @@ final class HookValidationTests: XCTestCase {
                 try FileManager.default.createDirectory(
                     at: source.appendingPathComponent("scripts"), withIntermediateDirectories: true)
                 try Data("return {}".utf8).write(to: source.appendingPathComponent("main.lua"))
-                try FileManager.default.createSymbolicLink(
-                    atPath: source.appendingPathComponent("link").path, withDestinationPath: target)
                 let archive = directory.appendingPathComponent("submission-\(index).zip")
                 try FileManager.default.zipItem(at: source, to: archive, shouldKeepParent: false)
+                try addSymbolicLink("link", to: target, in: archive)
                 do {
                     _ = try await validator.validate(zipFilePath: archive.path)
                     XCTFail("Accepted a symbolic link to \(target)")
@@ -598,6 +592,15 @@ final class HookValidationTests: XCTestCase {
                     XCTAssertEqual(path, "link")
                 }
             }
+        }
+    }
+
+    private func addSymbolicLink(_ path: String, to target: String, in url: URL) throws {
+        // ZIPFoundation's filesystem writer follows dangling links on Linux.
+        let archive = try Archive(url: url, accessMode: .update)
+        let data = Data(target.utf8)
+        try archive.addEntry(with: path, type: .symlink, uncompressedSize: Int64(data.count)) { offset, size in
+            data.dropFirst(Int(offset)).prefix(size)
         }
     }
 

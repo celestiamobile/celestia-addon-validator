@@ -1,4 +1,3 @@
-import AppKit
 import AsyncRequest
 import Foundation
 import OpenCloudKit
@@ -92,16 +91,7 @@ public final class Uploader {
         guard let localCoverImageURL = try await Downloader.download(item.coverImage, httpClient: httpClient) else {
             throw UploaderError.download
         }
-        guard let coverImage = NSImage(contentsOf: localCoverImageURL) else {
-            throw UploaderError.unsupportedImage
-        }
-        guard let resizedImage = coverImage.resized(to: NSSize(width: 600, height: 200)) else {
-            throw UploaderError.resizeImage
-        }
-        let localThumbnailURL = URL(fileURLWithPath: (NSTemporaryDirectory() as NSString).appendingPathComponent(UUID().uuidString))
-        guard resizedImage.save(to: localThumbnailURL) else {
-            throw UploaderError.saveResizedImage
-        }
+        let localThumbnailURL = try Image.createThumbnail(from: localCoverImageURL)
         print("Downloading addon")
         guard let localAddonURL = try await Downloader.download(item.addon, httpClient: httpClient) else {
             throw UploaderError.download
@@ -151,16 +141,7 @@ public final class Uploader {
             guard let localCoverImageURL = try await Downloader.download(coverImage, httpClient: httpClient) else {
                 throw UploaderError.download
             }
-            guard let coverImage = NSImage(contentsOf: localCoverImageURL) else {
-                throw UploaderError.unsupportedImage
-            }
-            guard let resizedImage = coverImage.resized(to: NSSize(width: 600, height: 200)) else {
-                throw UploaderError.resizeImage
-            }
-            let localThumbnailURL = URL(fileURLWithPath: (NSTemporaryDirectory() as NSString).appendingPathComponent(UUID().uuidString))
-            guard resizedImage.save(to: localThumbnailURL) else {
-                throw UploaderError.saveResizedImage
-            }
+            let localThumbnailURL = try Image.createThumbnail(from: localCoverImageURL)
             urls = (localCoverImageURL, localThumbnailURL)
         } else {
             urls = nil
@@ -266,7 +247,7 @@ public final class Uploader {
         guard let localCoverImageURL = try await Downloader.download(richDescription.coverImage.imageURL, httpClient: httpClient) else {
             throw UploaderError.download
         }
-        if NSImage(contentsOf: localCoverImageURL) == nil {
+        if Image.dimensions(of: localCoverImageURL) == nil {
             throw UploaderError.unsupportedImage
         }
         var imageAssets = [CKAsset(fileURL: localCoverImageURL)]
@@ -275,7 +256,7 @@ public final class Uploader {
                 guard let localOtherImageURL = try await Downloader.download(otherImage.imageURL, httpClient: httpClient) else {
                     throw UploaderError.download
                 }
-                if NSImage(contentsOf: localOtherImageURL) == nil {
+                if Image.dimensions(of: localOtherImageURL) == nil {
                     throw UploaderError.unsupportedImage
                 }
                 imageAssets.append(CKAsset(fileURL: localOtherImageURL))

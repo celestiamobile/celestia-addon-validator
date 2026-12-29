@@ -11,9 +11,15 @@ let package = Package(
         .package(url: "https://github.com/levinli303/OpenCloudKit.git", from: "1.0.1"),
         .package(url: "https://github.com/levinli303/async-request.git", from: "1.1.2", traits: ["AsyncHTTPClient"]),
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.7.1"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0"),
     ],
     targets: [
+        .systemLibrary(
+            name: "CGdkPixbuf",
+            pkgConfig: "gdk-pixbuf-2.0",
+            providers: [.apt(["libgdk-pixbuf-2.0-dev"]), .brew(["gdk-pixbuf"])]
+        ),
         .target(
             name: "CelestiaCatalogParser"
         ),
@@ -24,6 +30,7 @@ let package = Package(
                 .product(name: "AsyncRequest", package: "async-request"),
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .target(name: "CelestiaCatalogParser"),
+                .target(name: "CGdkPixbuf"),
             ]
         ),
         .executableTarget(
@@ -47,6 +54,7 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "OpenCloudKit", package: "OpenCloudKit"),
                 .product(name: "CloudKitCodable", package: "OpenCloudKit"),
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .target(name: "CelestiaAddonValidator"),
             ]

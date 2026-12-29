@@ -8,18 +8,24 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ubuntu-24.04
     permissions:
+      contents: read
       pull-requests: write
       issues: write
     steps:
-    - uses: actions/checkout@v3
+    - name: Install Linux dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libgdk-pixbuf-2.0-dev pkg-config zlib1g-dev
+
+    - uses: actions/checkout@v6
       if: github.event_name != 'pull_request'
       with:
         token: ${{ secrets.GH_ACCESS_TOKEN }}
         fetch-depth: 0
 
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v6
       if: github.event_name == 'pull_request'
       with:
         fetch-depth: 0
@@ -137,6 +143,8 @@ jobs:
         GH_ACCESS_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
       run: |
         if [[ `git status --porcelain` ]]; then
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "Cleaning up"
           git fetch origin
           git rebase origin/main
