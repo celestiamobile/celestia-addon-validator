@@ -1,0 +1,1 @@
+https://celestia.mobi/api/2/helpers/submit-addon-download?blobName=4FA9F7EA-9051-4F8A-8F7B-458D5BB4B98D%2Faddon.zip
